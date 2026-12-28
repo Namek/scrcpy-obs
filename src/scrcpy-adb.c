@@ -12,6 +12,16 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+#define SCRCPY_EXE_NAME "scrcpy.exe"
+#else
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char **environ;
+#define SCRCPY_EXE_NAME "scrcpy"
+#endif
+
 char *get_bin_dir(void)
 {
 	const char *env = getenv("SCRCPY_OBS_BIN_DIR");
@@ -252,4 +262,218 @@ char *first_adb_serial(void)
 
 	bfree(output);
 	return result;
+}
+
+static char *get_scrcpy_exe(void)
+{
+	char *bin = get_bin_dir();
+	if (!bin)
+		return NULL;
+	char *p = path_join(bin, SCRCPY_EXE_NAME);
+	bfree(bin);
+	if (os_file_exists(p))
+		return p;
+	bfree(p);
+	return NULL;
+}
+
+#ifdef _WIN32
+static void quote_win_arg(struct dstr *out, const char *arg)
+{
+	bool need_quote = (*arg == '\0') || strpbrk(arg, " \t\"") != NULL;
+	if (!need_quote) {
+		dstr_cat(out, arg);
+		return;
+	}
+	dstr_cat_ch(out, '"');
+	size_t backslashes = 0;
+	for (const char *p = arg; *p; ++p) {
+		if (*p == '\\') {
+			backslashes++;
+		} else if (*p == '"') {
+			for (size_t i = 0; i < backslashes * 2 + 1; ++i)
+				dstr_cat_ch(out, '\\');
+			dstr_cat_ch(out, '"');
+			backslashes = 0;
+		} else {
+			for (size_t i = 0; i < backslashes; ++i)
+				dstr_cat_ch(out, '\\');
+			dstr_cat_ch(out, *p);
+			backslashes = 0;
+		}
+	}
+	for (size_t i = 0; i < backslashes * 2; ++i)
+		dstr_cat_ch(out, '\\');
+	dstr_cat_ch(out, '"');
+}
+
+static char *scrcpy_list_cameras_out(const char *scrcpy_exe, const char *serial)
+{
+	struct dstr cmdline = {0};
+	quote_win_arg(&cmdline, scrcpy_exe);
+	dstr_cat(&cmdline, " --list-cameras");
+	if (serial && *serial) {
+		struct dstr sarg = {0};
+		dstr_printf(&sarg, "--serial=%s", serial);
+		dstr_cat_ch(&cmdline, ' ');
+		quote_win_arg(&cmdline, sarg.array);
+		dstr_free(&sarg);
+	}
+
+	SECURITY_ATTRIBUTES sa = {sizeof(sa), NULL, TRUE};
+	HANDLE rd, wr;
+	if (!CreatePipe(&rd, &wr, &sa, 0)) {
+		dstr_free(&cmdline);
+		return NULL;
+	}
+	SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+
+	int wlen = MultiByteToWideChar(CP_UTF8, 0, cmdline.array, -1, NULL, 0);
+	wchar_t *wcmd = bmalloc((size_t)wlen * sizeof(wchar_t));
+	MultiByteToWideChar(CP_UTF8, 0, cmdline.array, -1, wcmd, wlen);
+	dstr_free(&cmdline);
+
+	STARTUPINFOW si = {0};
+	si.cb = sizeof(si);
+	si.dwFlags = STARTF_USESTDHANDLES;
+	si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+	si.hStdOutput = wr;
+	si.hStdError = wr;
+
+	PROCESS_INFORMATION pi = {0};
+	BOOL ok = CreateProcessW(NULL, wcmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
+	bfree(wcmd);
+	CloseHandle(wr);
+
+	if (!ok) {
+		CloseHandle(rd);
+		return NULL;
+	}
+
+	struct dstr out = {0};
+	char buf[1024];
+	DWORD n;
+	while (ReadFile(rd, buf, sizeof(buf) - 1, &n, NULL) && n > 0) {
+		buf[n] = 0;
+		dstr_cat(&out, buf);
+	}
+	CloseHandle(rd);
+	WaitForSingleObject(pi.hProcess, 8000);
+	CloseHandle(pi.hProcess);
+	CloseHandle(pi.hThread);
+	return out.array;
+}
+#else
+static char *scrcpy_list_cameras_out(const char *scrcpy_exe, const char *serial)
+{
+	int fds[2];
+	if (pipe(fds) != 0)
+		return NULL;
+
+	posix_spawn_file_actions_t actions;
+	posix_spawn_file_actions_init(&actions);
+	posix_spawn_file_actions_addclose(&actions, fds[0]);
+	posix_spawn_file_actions_adddup2(&actions, fds[1], STDOUT_FILENO);
+	posix_spawn_file_actions_adddup2(&actions, fds[1], STDERR_FILENO);
+	posix_spawn_file_actions_addclose(&actions, fds[1]);
+
+	struct dstr sarg = {0};
+	char *argv[4];
+	size_t n = 0;
+	argv[n++] = (char *)scrcpy_exe;
+	argv[n++] = "--list-cameras";
+	if (serial && *serial) {
+		dstr_printf(&sarg, "--serial=%s", serial);
+		argv[n++] = sarg.array;
+	}
+	argv[n] = NULL;
+
+	pid_t pid = 0;
+	int rc = posix_spawn(&pid, scrcpy_exe, &actions, NULL, argv, environ);
+	posix_spawn_file_actions_destroy(&actions);
+	dstr_free(&sarg);
+	close(fds[1]);
+
+	if (rc != 0) {
+		close(fds[0]);
+		return NULL;
+	}
+
+	struct dstr out = {0};
+	char buf[1024];
+	ssize_t r;
+	while ((r = read(fds[0], buf, sizeof(buf) - 1)) > 0) {
+		buf[r] = 0;
+		dstr_cat(&out, buf);
+	}
+	close(fds[0]);
+	waitpid(pid, NULL, 0);
+	return out.array;
+}
+#endif
+
+void fill_camera_list(obs_property_t *list, const char *serial)
+{
+	obs_property_list_clear(list);
+
+	char *scrcpy_exe = get_scrcpy_exe();
+	if (!scrcpy_exe)
+		return;
+
+	char *output = scrcpy_list_cameras_out(scrcpy_exe, serial);
+	bfree(scrcpy_exe);
+
+	if (!output || !*output)
+		goto done;
+
+	static const char prefix[] = "--camera-id=";
+	const size_t prefix_len = sizeof(prefix) - 1;
+
+	const char *p = output;
+	while (*p) {
+		const char *eol = p;
+		while (*eol && *eol != '\n' && *eol != '\r')
+			eol++;
+
+		const char *line = p;
+		while (line < eol && (*line == ' ' || *line == '\t'))
+			line++;
+
+		if ((size_t)(eol - line) > prefix_len && strncmp(line, prefix, prefix_len) == 0) {
+			const char *id_start = line + prefix_len;
+			const char *id_end = id_start;
+			while (id_end < eol && *id_end != ' ' && *id_end != '\t')
+				id_end++;
+
+			size_t id_len = (size_t)(id_end - id_start);
+			if (id_len > 0 && id_len < 64) {
+				char id[64];
+				memcpy(id, id_start, id_len);
+				id[id_len] = 0;
+
+				const char *desc = id_end;
+				while (desc < eol && (*desc == ' ' || *desc == '\t'))
+					desc++;
+				const char *desc_end = eol;
+				while (desc_end > desc && (desc_end[-1] == ' ' || desc_end[-1] == '\t'))
+					desc_end--;
+
+				struct dstr label = {0};
+				if (desc < desc_end)
+					dstr_printf(&label, "%s %.*s", id, (int)(desc_end - desc), desc);
+				else
+					dstr_copy(&label, id);
+
+				obs_property_list_add_string(list, label.array, id);
+				dstr_free(&label);
+			}
+		}
+
+		p = eol;
+		while (*p == '\n' || *p == '\r')
+			p++;
+	}
+
+done:
+	bfree(output);
 }

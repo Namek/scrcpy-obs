@@ -35,7 +35,7 @@ You can add multiple sources for multiple devices (one source per device).
 | **Device**          | Android device from the ADB device list.                      |
 | **Refresh Devices** | Update devices list.                                          |
 | **Video source**    | **Display** (screen mirror) or **Camera** (device camera).    |
-| **Camera ID**       | Camera index when Video source is Camera (0–9).               |
+| **Camera ID**       | Available device camera when Video source is Camera.          |
 | **Max size**        | Longest-edge cap in pixels; `0` = native resolution.          |
 | **Bitrate (Kbps)**  | Encoder bitrate (default 8000). Lower if you see lag.         |
 | **Video codec**     | H.264 (default), H.265, or AV1. H.264 is the most compatible. |

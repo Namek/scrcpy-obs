@@ -9,6 +9,7 @@ extern "C" {
 char *get_bin_dir(void);
 char *path_join(const char *dir, const char *leaf);
 void fill_device_list(obs_property_t *list);
+void fill_camera_list(obs_property_t *list, const char *serial);
 char *first_adb_serial(void);
 
 #ifdef __cplusplus

@@ -35,10 +35,15 @@ struct scrcpy_src {
 
 	char *serial;
 	char *video_source;
-	int camera_id;
+	char *camera_id;
 	int max_size;
 	int bitrate_kbps;
 	char *codec;
+
+	/* Properties UI state for lazy camera enumeration */
+	char *ui_serial;
+	bool ui_is_camera;
+	bool ui_cameras_loaded;
 };
 
 static const char *src_get_name(void *unused)
@@ -124,9 +129,9 @@ static void start_scrcpy(struct scrcpy_src *ctx, obs_data_t *settings)
 	if (ctx->video_source && *ctx->video_source)
 		snprintf(source_arg, sizeof(source_arg), "--video-source=%s", ctx->video_source);
 
-	char camera_arg[64] = {0};
-	if (ctx->video_source && strcmp(ctx->video_source, "camera") == 0)
-		snprintf(camera_arg, sizeof(camera_arg), "--camera-id=%d", ctx->camera_id);
+	char camera_arg[80] = {0};
+	if (ctx->video_source && strcmp(ctx->video_source, "camera") == 0 && ctx->camera_id && *ctx->camera_id)
+		snprintf(camera_arg, sizeof(camera_arg), "--camera-id=%s", ctx->camera_id);
 
 	char serial_arg[128] = {0};
 	if (ctx->serial && *ctx->serial)
@@ -197,15 +202,39 @@ static void stop_scrcpy(struct scrcpy_src *ctx)
 	}
 }
 
+static char *read_camera_id(obs_data_t *settings)
+{
+	const char *s = obs_data_get_string(settings, "camera_id");
+	if (s && *s)
+		return bstrdup(s);
+
+	/* Backward compatibility: older saved scenes stored camera_id as int. */
+	obs_data_item_t *item = obs_data_item_byname(settings, "camera_id");
+	if (item) {
+		enum obs_data_type type = obs_data_item_gettype(item);
+		int64_t val = (type == OBS_DATA_NUMBER) ? obs_data_item_get_int(item) : -1;
+		obs_data_item_release(&item);
+		if (type == OBS_DATA_NUMBER && val >= 0) {
+			char buf[32];
+			snprintf(buf, sizeof(buf), "%lld", (long long)val);
+			obs_data_set_string(settings, "camera_id", buf);
+			return bstrdup(buf);
+		}
+	}
+
+	return bstrdup("0");
+}
+
 static void load_settings(struct scrcpy_src *ctx, obs_data_t *settings)
 {
 	bfree(ctx->serial);
 	bfree(ctx->video_source);
+	bfree(ctx->camera_id);
 	bfree(ctx->codec);
 	ctx->serial = bstrdup(obs_data_get_string(settings, "serial"));
 	ctx->video_source = bstrdup(obs_data_get_string(settings, "video_source"));
+	ctx->camera_id = read_camera_id(settings);
 	ctx->codec = bstrdup(obs_data_get_string(settings, "codec"));
-	ctx->camera_id = (int)obs_data_get_int(settings, "camera_id");
 	ctx->max_size = (int)obs_data_get_int(settings, "max_size");
 	ctx->bitrate_kbps = (int)obs_data_get_int(settings, "bitrate_kbps");
 }
@@ -239,7 +268,9 @@ static void src_destroy(void *data)
 	stop_scrcpy(ctx);
 	bfree(ctx->serial);
 	bfree(ctx->video_source);
+	bfree(ctx->camera_id);
 	bfree(ctx->codec);
+	bfree(ctx->ui_serial);
 	bfree(ctx);
 }
 
@@ -254,32 +285,83 @@ static void src_update(void *data, obs_data_t *settings)
 static void src_get_defaults(obs_data_t *settings)
 {
 	obs_data_set_default_string(settings, "video_source", "display");
-	obs_data_set_default_int(settings, "camera_id", 0);
+	obs_data_set_default_string(settings, "camera_id", "0");
 	obs_data_set_default_int(settings, "max_size", 0);
 	obs_data_set_default_int(settings, "bitrate_kbps", 8000);
 	obs_data_set_default_string(settings, "codec", "h264");
 }
 
+static bool update_camera_property(struct scrcpy_src *ctx, obs_properties_t *props, const char *serial, bool is_camera,
+				   bool force_refresh)
+{
+	obs_property_t *camera_prop = obs_properties_get(props, "camera_id");
+	if (!camera_prop)
+		return false;
+
+	if (ctx)
+		ctx->ui_is_camera = is_camera;
+
+	obs_property_set_visible(camera_prop, is_camera);
+	if (!is_camera)
+		return true;
+
+	const char *cur = serial ? serial : "";
+	if (ctx) {
+		const char *prev = ctx->ui_serial ? ctx->ui_serial : "";
+		bool serial_changed = strcmp(cur, prev) != 0;
+		if (!force_refresh && ctx->ui_cameras_loaded && !serial_changed)
+			return true;
+		char *next_serial = bstrdup(cur);
+		bfree(ctx->ui_serial);
+		ctx->ui_serial = next_serial;
+		fill_camera_list(camera_prop, ctx->ui_serial);
+		ctx->ui_cameras_loaded = true;
+	} else {
+		fill_camera_list(camera_prop, cur);
+	}
+	return true;
+}
+
 static bool refresh_devices_clicked(obs_properties_t *props, obs_property_t *p, void *data)
 {
 	UNUSED_PARAMETER(p);
-	UNUSED_PARAMETER(data);
+	struct scrcpy_src *ctx = data;
 	obs_property_t *dev_list = obs_properties_get(props, "serial");
 	if (!dev_list)
 		return false;
 	fill_device_list(dev_list);
+
+	if (ctx && ctx->ui_is_camera) {
+		const char *serial = ctx->ui_serial;
+		if ((!serial || !*serial) && obs_property_list_item_count(dev_list) > 0)
+			serial = obs_property_list_item_string(dev_list, 0);
+		update_camera_property(ctx, props, serial, true, true);
+	}
 	return true;
 }
 
-static bool video_source_modified(obs_properties_t *props, obs_property_t *p, obs_data_t *settings)
+static bool device_modified(void *priv, obs_properties_t *props, obs_property_t *p, obs_data_t *settings)
 {
 	UNUSED_PARAMETER(p);
+	struct scrcpy_src *ctx = priv;
+	const char *serial = obs_data_get_string(settings, "serial");
 	const char *source = obs_data_get_string(settings, "video_source");
 	bool is_camera = source && strcmp(source, "camera") == 0;
-	obs_property_t *camera_id = obs_properties_get(props, "camera_id");
-	if (camera_id)
-		obs_property_set_visible(camera_id, is_camera);
-	return true;
+	return update_camera_property(ctx, props, serial, is_camera, false);
+}
+
+static bool video_source_modified(void *priv, obs_properties_t *props, obs_property_t *p, obs_data_t *settings)
+{
+	UNUSED_PARAMETER(p);
+	struct scrcpy_src *ctx = priv;
+	const char *serial = obs_data_get_string(settings, "serial");
+	const char *source = obs_data_get_string(settings, "video_source");
+	bool is_camera = source && strcmp(source, "camera") == 0;
+	if (is_camera) {
+		char *migrated = read_camera_id(settings);
+		bfree(migrated);
+	}
+	return update_camera_property(ctx, props, serial, is_camera, false);
 }
 
 static obs_properties_t *src_get_properties(void *data)
@@ -287,21 +369,31 @@ static obs_properties_t *src_get_properties(void *data)
 	struct scrcpy_src *ctx = data;
 	obs_properties_t *props = obs_properties_create();
 
+	bool is_camera = ctx && ctx->video_source && strcmp(ctx->video_source, "camera") == 0;
+	if (ctx) {
+		ctx->ui_is_camera = is_camera;
+		ctx->ui_cameras_loaded = false;
+		bfree(ctx->ui_serial);
+		ctx->ui_serial = bstrdup(ctx->serial ? ctx->serial : "");
+	}
+
 	obs_property_t *dev_list = obs_properties_add_list(props, "serial", obs_module_text("Device"),
 							   OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
 	fill_device_list(dev_list);
+	obs_property_set_modified_callback2(dev_list, device_modified, ctx);
 
 	obs_properties_add_button2(props, "refresh_devices", obs_module_text("RefreshDevices"), refresh_devices_clicked,
-				   NULL);
+				   ctx);
 
 	obs_property_t *src_list = obs_properties_add_list(props, "video_source", obs_module_text("VideoSource"),
 							   OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
 	obs_property_list_add_string(src_list, "Display", "display");
 	obs_property_list_add_string(src_list, "Camera", "camera");
-	obs_property_set_modified_callback(src_list, video_source_modified);
+	obs_property_set_modified_callback2(src_list, video_source_modified, ctx);
 
-	obs_property_t *camera_id = obs_properties_add_int(props, "camera_id", obs_module_text("CameraId"), 0, 9, 1);
-	obs_property_set_visible(camera_id, ctx->video_source && strcmp(ctx->video_source, "camera") == 0);
+	obs_property_t *camera_id = obs_properties_add_list(props, "camera_id", obs_module_text("CameraId"),
+							    OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+	obs_property_set_visible(camera_id, is_camera);
 
 	obs_properties_add_int(props, "max_size", obs_module_text("MaxSize"), 0, 4096, 16);
 
