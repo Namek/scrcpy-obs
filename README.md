@@ -39,7 +39,7 @@ You can add multiple sources for multiple devices (one source per device).
 | **Resolution**      | Camera capture resolution (`WxH`, populated per camera; blank = auto). |
 | **FPS**             | Camera capture frame rate (`0` = device default).                    |
 | **Zoom**            | Initial camera zoom ratio (`0` = default).                           |
-| **Torch (flash)**   | Enable camera torch while streaming.                                 |
+| **Camera light**    | Enable the camera LED light while streaming.                         |
 | **Rotation**        | Capture rotation in degrees (`Auto`, `0`, `90`, `180`, `270`).       |
 | **Low latency**     | Unbuffered OBS async video + low-latency device encoder options.     |
 | **Max size**        | Longest-edge cap in pixels; `0` = native (unused when Resolution set). |
