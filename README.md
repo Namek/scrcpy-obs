@@ -30,15 +30,21 @@ You can add multiple sources for multiple devices (one source per device).
 
 ## Source settings
 
-| Setting             | Description                                                   |
-| ------------------- | ------------------------------------------------------------- |
-| **Device**          | Android device from the ADB device list.                      |
-| **Refresh Devices** | Update devices list.                                          |
-| **Video source**    | **Display** (screen mirror) or **Camera** (device camera).    |
-| **Camera ID**       | Available device camera when Video source is Camera.          |
-| **Max size**        | Longest-edge cap in pixels; `0` = native resolution.          |
-| **Bitrate (Kbps)**  | Encoder bitrate (default 8000). Lower if you see lag.         |
-| **Video codec**     | H.264 (default), H.265, or AV1. H.264 is the most compatible. |
+| Setting             | Description                                                          |
+| ------------------- | -------------------------------------------------------------------- |
+| **Device**          | Android device from the ADB device list.                             |
+| **Refresh devices** | Update devices list.                                                 |
+| **Video source**    | **Display** (screen mirror) or **Camera** (device camera).           |
+| **Camera**          | Available device camera when Video source is Camera.                 |
+| **Resolution**      | Camera capture resolution (`WxH`, populated per camera; blank = auto). |
+| **FPS**             | Camera capture frame rate (`0` = device default).                    |
+| **Zoom**            | Initial camera zoom ratio (`0` = default).                           |
+| **Torch (flash)**   | Enable camera torch while streaming.                                 |
+| **Rotation**        | Capture rotation in degrees (`Auto`, `0`, `90`, `180`, `270`).       |
+| **Low latency**     | Unbuffered OBS async video + low-latency device encoder options.     |
+| **Max size**        | Longest-edge cap in pixels; `0` = native (unused when Resolution set). |
+| **Bitrate (Kbps)**  | Encoder bitrate (default 8000). Lower if you see lag.                |
+| **Video codec**     | H.264 (default), H.265, or AV1. H.264 is the most compatible.        |
 
 ## Troubleshooting
 

@@ -311,7 +311,7 @@ static char *scrcpy_list_cameras_out(const char *scrcpy_exe, const char *serial)
 {
 	struct dstr cmdline = {0};
 	quote_win_arg(&cmdline, scrcpy_exe);
-	dstr_cat(&cmdline, " --list-cameras");
+	dstr_cat(&cmdline, " --list-camera-sizes");
 	if (serial && *serial) {
 		struct dstr sarg = {0};
 		dstr_printf(&sarg, "--serial=%s", serial);
@@ -381,7 +381,7 @@ static char *scrcpy_list_cameras_out(const char *scrcpy_exe, const char *serial)
 	char *argv[4];
 	size_t n = 0;
 	argv[n++] = (char *)scrcpy_exe;
-	argv[n++] = "--list-cameras";
+	argv[n++] = "--list-camera-sizes";
 	if (serial && *serial) {
 		dstr_printf(&sarg, "--serial=%s", serial);
 		argv[n++] = sarg.array;
@@ -412,24 +412,27 @@ static char *scrcpy_list_cameras_out(const char *scrcpy_exe, const char *serial)
 }
 #endif
 
-void fill_camera_list(obs_property_t *list, const char *serial)
+char *query_camera_info(const char *serial)
+{
+	char *scrcpy_exe = get_scrcpy_exe();
+	if (!scrcpy_exe)
+		return NULL;
+	char *output = scrcpy_list_cameras_out(scrcpy_exe, serial);
+	bfree(scrcpy_exe);
+	return output;
+}
+
+void fill_camera_list_from_info(obs_property_t *list, const char *info)
 {
 	obs_property_list_clear(list);
 
-	char *scrcpy_exe = get_scrcpy_exe();
-	if (!scrcpy_exe)
+	if (!info || !*info)
 		return;
-
-	char *output = scrcpy_list_cameras_out(scrcpy_exe, serial);
-	bfree(scrcpy_exe);
-
-	if (!output || !*output)
-		goto done;
 
 	static const char prefix[] = "--camera-id=";
 	const size_t prefix_len = sizeof(prefix) - 1;
 
-	const char *p = output;
+	const char *p = info;
 	while (*p) {
 		const char *eol = p;
 		while (*eol && *eol != '\n' && *eol != '\r')
@@ -473,7 +476,62 @@ void fill_camera_list(obs_property_t *list, const char *serial)
 		while (*p == '\n' || *p == '\r')
 			p++;
 	}
+}
 
-done:
-	bfree(output);
+void fill_camera_sizes_from_info(obs_property_t *list, const char *info, const char *camera_id)
+{
+	obs_property_list_clear(list);
+	obs_property_list_add_string(list, "", "");
+
+	if (!info || !*info || !camera_id || !*camera_id)
+		return;
+
+	static const char cam_prefix[] = "--camera-id=";
+	const size_t cam_prefix_len = sizeof(cam_prefix) - 1;
+	size_t target_len = strlen(camera_id);
+
+	bool in_camera = false;
+	bool in_high_speed = false;
+
+	const char *p = info;
+	while (*p) {
+		const char *eol = p;
+		while (*eol && *eol != '\n' && *eol != '\r')
+			eol++;
+
+		const char *line = p;
+		while (line < eol && (*line == ' ' || *line == '\t'))
+			line++;
+
+		size_t line_len = (size_t)(eol - line);
+		if (line_len > cam_prefix_len && strncmp(line, cam_prefix, cam_prefix_len) == 0) {
+			const char *id_start = line + cam_prefix_len;
+			const char *id_end = id_start;
+			while (id_end < eol && *id_end != ' ' && *id_end != '\t')
+				id_end++;
+			size_t id_len = (size_t)(id_end - id_start);
+			in_camera = (id_len == target_len && strncmp(id_start, camera_id, target_len) == 0);
+			in_high_speed = false;
+		} else if (in_camera) {
+			if (line_len >= 10 && strncmp(line, "High speed", 10) == 0) {
+				in_high_speed = true;
+			} else if (!in_high_speed && line_len > 2 && line[0] == '-' && line[1] == ' ') {
+				const char *sz_start = line + 2;
+				const char *sz_end = sz_start;
+				while (sz_end < eol && *sz_end != ' ' && *sz_end != '\t')
+					sz_end++;
+				size_t sz_len = (size_t)(sz_end - sz_start);
+				if (sz_len > 0 && sz_len < 32 && memchr(sz_start, 'x', sz_len) != NULL) {
+					char sz[32];
+					memcpy(sz, sz_start, sz_len);
+					sz[sz_len] = 0;
+					obs_property_list_add_string(list, sz, sz);
+				}
+			}
+		}
+
+		p = eol;
+		while (*p == '\n' || *p == '\r')
+			p++;
+	}
 }
