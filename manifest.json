@@ -1,0 +1,16 @@
+{
+  "display_name": "scrcpy Source for OBS",
+  "id": "1d13e592-1632-40db-ba33-b63c974a623b",
+  "version": "0.0.1",
+  "authors": ["wtarit"],
+  "name": "scrcpy-obs",
+  "description": "Android screen and camera mirroring for OBS Studio via scrcpy.",
+  "long_description": "Native OBS Studio source that captures connected Android devices' display or camera using scrcpy without requiring window capture.",
+  "urls": {
+    "repository": "https://github.com/wtarit/scrcpy-obs",
+    "website": "https://github.com/wtarit/scrcpy-obs",
+    "support": "https://github.com/wtarit/scrcpy-obs/issues"
+  },
+  "has_banner": false,
+  "has_icon": false
+}

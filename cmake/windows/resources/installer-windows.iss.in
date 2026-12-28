@@ -24,6 +24,13 @@ DirExistsWarning=no
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
+[InstallDelete]
+; Remove legacy pre-OBS 33 binary layout when upgrading
+Type: files; Name: "{app}\bin\64bit\{#MyAppId}.dll"
+Type: files; Name: "{app}\bin\64bit\{#MyAppId}.pdb"
+Type: dirifempty; Name: "{app}\bin\64bit"
+Type: dirifempty; Name: "{app}\bin"
+
 [Files]
 Source: "..\release\Package\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 

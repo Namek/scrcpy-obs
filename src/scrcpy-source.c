@@ -291,7 +291,8 @@ static obs_properties_t *src_get_properties(void *data)
 							   OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
 	fill_device_list(dev_list);
 
-	obs_properties_add_button(props, "refresh_devices", obs_module_text("RefreshDevices"), refresh_devices_clicked);
+	obs_properties_add_button2(props, "refresh_devices", obs_module_text("RefreshDevices"), refresh_devices_clicked,
+				   NULL);
 
 	obs_property_t *src_list = obs_properties_add_list(props, "video_source", obs_module_text("VideoSource"),
 							   OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
