@@ -35,10 +35,12 @@ You can add multiple sources for multiple devices (one source per device).
 | **Device**          | Android device from the ADB device list.                             |
 | **Refresh devices** | Update devices list.                                                 |
 | **Video source**    | **Display** (screen mirror) or **Camera** (device camera).           |
+| **Presets**         | Save, load, and delete named camera presets (`presets.json`).        |
 | **Camera**          | Available device camera when Video source is Camera.                 |
+| **Lens buttons**    | Quick zoom presets (ultra-wide / main / telephoto) with configurable zoom values. |
+| **Zoom**            | Initial camera zoom ratio (`0` = default).                           |
 | **Resolution**      | Camera capture resolution (`WxH`, populated per camera; blank = auto). |
 | **FPS**             | Camera capture frame rate (`0` = device default).                    |
-| **Zoom**            | Initial camera zoom ratio (`0` = default).                           |
 | **Camera light**    | Enable the camera LED light while streaming.                         |
 | **Rotation**        | Capture rotation in degrees (`Auto`, `0`, `90`, `180`, `270`).       |
 | **Low latency**     | Unbuffered OBS async video + low-latency device encoder options.     |

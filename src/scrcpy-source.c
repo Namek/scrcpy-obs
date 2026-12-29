@@ -13,6 +13,7 @@
 #include <obs-module.h>
 #include <plugin-support.h>
 #include <util/dstr.h>
+#include <util/platform.h>
 
 #include <stdlib.h>
 #include <string.h>
@@ -359,6 +360,9 @@ static void src_get_defaults(obs_data_t *settings)
 	obs_data_set_default_string(settings, "camera_size", "");
 	obs_data_set_default_int(settings, "camera_fps", 0);
 	obs_data_set_default_double(settings, "camera_zoom", 0.0);
+	obs_data_set_default_double(settings, "lens_wide_zoom", 0.5);
+	obs_data_set_default_double(settings, "lens_main_zoom", 1.0);
+	obs_data_set_default_double(settings, "lens_tele_zoom", 3.5);
 	obs_data_set_default_bool(settings, "camera_torch", false);
 	obs_data_set_default_string(settings, "orientation", "");
 	obs_data_set_default_bool(settings, "low_latency", false);
@@ -380,6 +384,7 @@ static bool update_camera_ui(struct scrcpy_src *ctx, obs_properties_t *props, co
 {
 	obs_properties_t *top = top_props(props);
 	obs_property_t *cam_group = obs_properties_get(top, "grp_camera");
+	obs_property_t *presets_group = obs_properties_get(top, "grp_presets");
 	obs_property_t *camera_prop = obs_properties_get(top, "camera_id");
 	obs_property_t *size_prop = obs_properties_get(top, "camera_size");
 	obs_property_t *max_size_prop = obs_properties_get(top, "max_size");
@@ -389,6 +394,8 @@ static bool update_camera_ui(struct scrcpy_src *ctx, obs_properties_t *props, co
 
 	if (cam_group)
 		obs_property_set_visible(cam_group, is_camera);
+	if (presets_group)
+		obs_property_set_visible(presets_group, is_camera);
 
 	if (max_size_prop) {
 		bool has_cam_size = camera_size && *camera_size;
@@ -436,6 +443,202 @@ static bool update_camera_ui(struct scrcpy_src *ctx, obs_properties_t *props, co
 			fill_camera_sizes_from_info(size_prop, info, cur_cam);
 		bfree(info);
 	}
+	return true;
+}
+
+/* ---- presets: JSON file with one object of camera settings per name ---- */
+
+struct preset_key {
+	const char *name;
+	char type; /* i = int, d = double, s = string, b = bool */
+};
+
+static const struct preset_key preset_keys[] = {
+	{"camera_id", 's'},      {"camera_size", 's'},    {"camera_fps", 'i'},
+	{"camera_zoom", 'd'},    {"camera_torch", 'b'},   {"lens_wide_zoom", 'd'},
+	{"lens_main_zoom", 'd'}, {"lens_tele_zoom", 'd'}, {"orientation", 's'},
+};
+#define PRESET_KEY_COUNT (sizeof(preset_keys) / sizeof(preset_keys[0]))
+
+static char *presets_path(void)
+{
+	char *dir = obs_module_config_path("");
+	if (dir) {
+		os_mkdirs(dir);
+		bfree(dir);
+	}
+	return obs_module_config_path("presets.json");
+}
+
+static obs_data_t *presets_load(void)
+{
+	char *path = presets_path();
+	obs_data_t *data = path ? obs_data_create_from_json_file(path) : NULL;
+	bfree(path);
+	return data ? data : obs_data_create();
+}
+
+static void presets_save(obs_data_t *data)
+{
+	char *path = presets_path();
+	if (path)
+		obs_data_save_json_safe(data, path, "tmp", "bak");
+	bfree(path);
+}
+
+static void fill_preset_list(obs_property_t *list)
+{
+	obs_property_list_clear(list);
+	obs_data_t *data = presets_load();
+	for (obs_data_item_t *it = obs_data_first(data); it; obs_data_item_next(&it))
+		obs_property_list_add_string(list, obs_data_item_get_name(it), obs_data_item_get_name(it));
+	obs_data_release(data);
+}
+
+static void copy_preset_key(obs_data_t *dst, obs_data_t *src, const struct preset_key *k)
+{
+	switch (k->type) {
+	case 'i':
+		obs_data_set_int(dst, k->name, obs_data_get_int(src, k->name));
+		break;
+	case 'd':
+		obs_data_set_double(dst, k->name, obs_data_get_double(src, k->name));
+		break;
+	case 'b':
+		obs_data_set_bool(dst, k->name, obs_data_get_bool(src, k->name));
+		break;
+	default:
+		obs_data_set_string(dst, k->name, obs_data_get_string(src, k->name));
+		break;
+	}
+}
+
+static bool preset_save_clicked(obs_properties_t *props, obs_property_t *p, void *priv)
+{
+	UNUSED_PARAMETER(p);
+	struct scrcpy_src *ctx = priv;
+	if (!ctx)
+		return false;
+	obs_data_t *s = obs_source_get_settings(ctx->source);
+	if (!s)
+		return false;
+
+	struct dstr name = {0};
+	dstr_copy(&name, obs_data_get_string(s, "preset_name"));
+	dstr_depad(&name);
+	if (dstr_is_empty(&name)) {
+		dstr_copy(&name, obs_data_get_string(s, "preset_select"));
+		dstr_depad(&name);
+	}
+	if (dstr_is_empty(&name)) {
+		dstr_free(&name);
+		obs_data_release(s);
+		return false;
+	}
+
+	obs_data_t *preset = obs_data_create();
+	for (size_t i = 0; i < PRESET_KEY_COUNT; i++)
+		copy_preset_key(preset, s, &preset_keys[i]);
+
+	obs_data_t *all = presets_load();
+	obs_data_set_obj(all, name.array, preset);
+	presets_save(all);
+	obs_data_set_string(s, "preset_select", name.array);
+	obs_data_set_string(s, "preset_name", "");
+	obs_source_update(ctx->source, s);
+
+	obs_property_t *list = obs_properties_get(top_props(props), "preset_select");
+	if (list)
+		fill_preset_list(list);
+
+	dstr_free(&name);
+	obs_data_release(preset);
+	obs_data_release(all);
+	obs_data_release(s);
+	return true;
+}
+
+static bool preset_load_clicked(obs_properties_t *props, obs_property_t *p, void *priv)
+{
+	UNUSED_PARAMETER(p);
+	struct scrcpy_src *ctx = priv;
+	if (!ctx)
+		return false;
+	obs_data_t *s = obs_source_get_settings(ctx->source);
+	if (!s)
+		return false;
+
+	const char *name = obs_data_get_string(s, "preset_select");
+	obs_data_t *all = presets_load();
+	obs_data_t *preset = (name && *name) ? obs_data_get_obj(all, name) : NULL;
+	bool changed = false;
+	if (preset) {
+		for (size_t i = 0; i < PRESET_KEY_COUNT; i++) {
+			if (obs_data_has_user_value(preset, preset_keys[i].name))
+				copy_preset_key(s, preset, &preset_keys[i]);
+		}
+		obs_source_update(ctx->source, s);
+		const char *serial = obs_data_get_string(s, "serial");
+		const char *cam_id = obs_data_get_string(s, "camera_id");
+		const char *cam_size = obs_data_get_string(s, "camera_size");
+		update_camera_ui(ctx, props, serial, cam_id, cam_size, true, false);
+		changed = true;
+		obs_data_release(preset);
+	}
+	obs_data_release(all);
+	obs_data_release(s);
+	return changed;
+}
+
+static bool preset_delete_clicked(obs_properties_t *props, obs_property_t *p, void *priv)
+{
+	UNUSED_PARAMETER(p);
+	struct scrcpy_src *ctx = priv;
+	if (!ctx)
+		return false;
+	obs_data_t *s = obs_source_get_settings(ctx->source);
+	if (!s)
+		return false;
+
+	const char *name = obs_data_get_string(s, "preset_select");
+	if (!name || !*name) {
+		obs_data_release(s);
+		return false;
+	}
+	obs_data_t *all = presets_load();
+	obs_data_unset_user_value(all, name);
+	presets_save(all);
+	obs_data_set_string(s, "preset_select", "");
+	obs_source_update(ctx->source, s);
+
+	obs_property_t *list = obs_properties_get(top_props(props), "preset_select");
+	if (list)
+		fill_preset_list(list);
+	obs_data_release(all);
+	obs_data_release(s);
+	return true;
+}
+
+/* ---- quick lens zoom buttons ---- */
+
+static bool lens_clicked(obs_properties_t *props, obs_property_t *p, void *priv)
+{
+	UNUSED_PARAMETER(props);
+	struct scrcpy_src *ctx = priv;
+	if (!ctx)
+		return false;
+	obs_data_t *s = obs_source_get_settings(ctx->source);
+	if (!s)
+		return false;
+
+	struct dstr key = {0};
+	dstr_printf(&key, "%s_zoom", obs_property_name(p));
+	double z = obs_data_get_double(s, key.array);
+	dstr_free(&key);
+
+	obs_data_set_double(s, "camera_zoom", z);
+	obs_source_update(ctx->source, s);
+	obs_data_release(s);
 	return true;
 }
 
@@ -525,6 +728,19 @@ static obs_properties_t *src_get_properties(void *data)
 	obs_property_set_modified_callback2(src_list, ui_state_modified, ctx);
 	obs_properties_add_group(props, "grp_device", obs_module_text("GroupDevice"), OBS_GROUP_NORMAL, g);
 
+	/* Presets */
+	g = obs_properties_create();
+	obs_property_t *preset_list = obs_properties_add_list(g, "preset_select", obs_module_text("PresetSelect"),
+							      OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+	fill_preset_list(preset_list);
+	obs_properties_add_button2(g, "preset_load", obs_module_text("PresetLoad"), preset_load_clicked, ctx);
+	obs_properties_add_text(g, "preset_name", obs_module_text("PresetName"), OBS_TEXT_DEFAULT);
+	obs_properties_add_button2(g, "preset_save", obs_module_text("PresetSave"), preset_save_clicked, ctx);
+	obs_properties_add_button2(g, "preset_delete", obs_module_text("PresetDelete"), preset_delete_clicked, ctx);
+	obs_property_t *presets_group =
+		obs_properties_add_group(props, "grp_presets", obs_module_text("GroupPresets"), OBS_GROUP_NORMAL, g);
+	obs_property_set_visible(presets_group, is_camera);
+
 	/* Camera */
 	g = obs_properties_create();
 	obs_property_t *camera_id = obs_properties_add_list(g, "camera_id", obs_module_text("CameraId"),
@@ -533,12 +749,19 @@ static obs_properties_t *src_get_properties(void *data)
 	obs_properties_add_button2(g, "refresh_cameras", obs_module_text("RefreshCameras"), refresh_cameras_clicked,
 				   ctx);
 
+	obs_properties_add_button2(g, "lens_wide", obs_module_text("LensWide"), lens_clicked, ctx);
+	obs_properties_add_button2(g, "lens_main", obs_module_text("LensMain"), lens_clicked, ctx);
+	obs_properties_add_button2(g, "lens_tele", obs_module_text("LensTele"), lens_clicked, ctx);
+	obs_properties_add_float_slider(g, "camera_zoom", obs_module_text("CameraZoom"), 0.0, 10.0, 0.1);
+	obs_properties_add_float(g, "lens_wide_zoom", obs_module_text("LensWideZoom"), 0.1, 10.0, 0.1);
+	obs_properties_add_float(g, "lens_main_zoom", obs_module_text("LensMainZoom"), 0.1, 10.0, 0.1);
+	obs_properties_add_float(g, "lens_tele_zoom", obs_module_text("LensTeleZoom"), 0.1, 10.0, 0.1);
+
 	obs_property_t *camera_size = obs_properties_add_list(g, "camera_size", obs_module_text("CameraSize"),
 							      OBS_COMBO_TYPE_EDITABLE, OBS_COMBO_FORMAT_STRING);
 	obs_property_set_modified_callback2(camera_size, ui_state_modified, ctx);
 
 	obs_properties_add_int(g, "camera_fps", obs_module_text("CameraFps"), 0, 120, 1);
-	obs_properties_add_float_slider(g, "camera_zoom", obs_module_text("CameraZoom"), 0.0, 10.0, 0.1);
 	obs_properties_add_bool(g, "camera_torch", obs_module_text("CameraTorch"));
 
 	obs_property_t *cam_group =
